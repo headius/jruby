@@ -70,6 +70,8 @@ import org.jruby.util.cli.Options;
 import org.jruby.util.log.Logger;
 import org.jruby.util.log.LoggerFactory;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.ref.WeakReference;
 import java.security.SecureRandom;
 import java.util.HashMap;
@@ -139,6 +141,19 @@ public final class ThreadContext {
     public int callInfo;
 
     private RubyThread thread;
+
+    /** Interrupt flags */
+    private volatile int interruptFlag = 0;
+
+    private static final VarHandle INTERRUPT_FLAG_UPDATER;
+    static {
+            try {
+                INTERRUPT_FLAG_UPDATER = MethodHandles.lookup().findVarHandle(ThreadContext.class, "interruptFlag", int.class);
+            } catch (NoSuchFieldException | IllegalAccessException e) {
+                throw new RuntimeException(e);
+            }
+    }
+
     private static final WeakReference<ThreadFiber> NULL_FIBER_REF = new WeakReference<ThreadFiber>(null);
     private WeakReference<ThreadFiber> fiber = NULL_FIBER_REF;
     private ThreadFiber rootFiber; // hard anchor for root threads' fibers
@@ -816,18 +831,53 @@ public final class ThreadContext {
     }
 
     public void pollThreadEvents() {
-        thread.pollThreadEvents(this);
+        pollThreadEvents(this);
+    }
+
+    public static void pollThreadEvents(ThreadContext context) {
+        if (anyInterrupted(context)) {
+            context.thread.executeInterrupts(context, false);
+        }
+    }
+
+    // RUBY_VM_INTERRUPTED_ANY
+    public static boolean anyInterrupted(ThreadContext context) {
+        return Thread.interrupted() || (context.interruptFlag) != 0;
+    }
+
+    public static int getInterrupts(ThreadContext context) {
+        while (true) {
+            int interrupt = context.interruptFlag;
+            if (INTERRUPT_FLAG_UPDATER.compareAndSet(context, interrupt, 0)) {
+                return interrupt;
+            }
+        }
+    }
+
+    /**
+     * Set the pending interrupt flag.
+     *
+     * CRuby: RB_VM_SET_INTERRUPT/
+     */
+    public static void setInterrupt(ThreadContext context) {
+        while (true) {
+            int oldFlag = context.interruptFlag;
+            if (INTERRUPT_FLAG_UPDATER.compareAndSet(context, oldFlag, oldFlag | RubyThread.PENDING_INTERRUPT_MASK)) {
+                return;
+            }
+        }
     }
 
     public int callNumber = 0;
 
+    @Deprecated(since = "10.1.4.0")
     public int getCurrentTarget() {
         return callNumber;
     }
 
-    @SuppressWarnings("AmbiguousMethodReference")
+    @Deprecated(since = "10.1.4.0")
     public void callThreadPoll() {
-        if ((callNumber++ & CALL_POLL_COUNT) == 0) pollThreadEvents();
+        callThreadPoll(this);
     }
 
     /**
@@ -840,7 +890,7 @@ public final class ThreadContext {
     }
 
     public static void callThreadPoll(ThreadContext context) {
-        if ((context.callNumber++ & CALL_POLL_COUNT) == 0) context.pollThreadEvents();
+        if ((context.callNumber++ & CALL_POLL_COUNT) == 0) pollThreadEvents(context);
     }
 
     public void trace(RubyEvent event, String name, RubyModule implClass) {

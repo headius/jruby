@@ -3,7 +3,6 @@ package org.jruby.ir.targets.indy;
 import com.headius.invokebinder.Binder;
 import org.jruby.Ruby;
 import org.jruby.runtime.ThreadContext;
-import org.jruby.runtime.opto.Invalidator;
 import org.jruby.util.cli.Options;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
@@ -71,7 +70,7 @@ public class CheckpointSite extends MutableCallSite {
         this.setTarget(target);
 
         // poll for events once since we've ended up back in fallback
-        context.callThreadPoll();
+        ThreadContext.callThreadPoll(context);
     }
 
     /**
@@ -80,6 +79,6 @@ public class CheckpointSite extends MutableCallSite {
      * @param context the current context
      */
     public void pollFallback(ThreadContext context) {
-        context.callThreadPoll();
+        ThreadContext.callThreadPoll(context);
     }
 }

@@ -227,12 +227,6 @@ public class RubyThread extends RubyObject implements ExecutionContext {
     /** Whether or not this thread has been disposed of */
     private volatile boolean disposed = false;
 
-    /** Interrupt flags */
-    private volatile int interruptFlag = 0;
-
-    /** Interrupt mask to use for disabling certain types */
-    private volatile int interruptMask;
-
     /** Short circuit to avoid-re-scanning for interrupts */
     private volatile boolean pendingInterruptQueueChecked = false;
 
@@ -251,13 +245,10 @@ public class RubyThread extends RubyObject implements ExecutionContext {
     private IRubyObject scheduler;
     private volatile int blockingCount = 1;
 
-    private static final AtomicIntegerFieldUpdater<RubyThread> INTERRUPT_FLAG_UPDATER =
-            AtomicIntegerFieldUpdater.newUpdater(RubyThread.class, "interruptFlag");
-
-    private static final int TIMER_INTERRUPT_MASK         = 0x01;
-    private static final int PENDING_INTERRUPT_MASK       = 0x02;
-    private static final int POSTPONED_JOB_INTERRUPT_MASK = 0x04;
-    private static final int TRAP_INTERRUPT_MASK	      = 0x08;
+//    private static final int TIMER_INTERRUPT_MASK         = 0x01;
+    public static final int PENDING_INTERRUPT_MASK       = 0x02;
+//    private static final int POSTPONED_JOB_INTERRUPT_MASK = 0x04;
+//    private static final int TRAP_INTERRUPT_MASK	      = 0x08;
 
     private static final int INTERRUPT_NONE = 0;
     private static final int INTERRUPT_IMMEDIATE = 1;
@@ -280,14 +271,14 @@ public class RubyThread extends RubyObject implements ExecutionContext {
         startThread(runtime.getCurrentContext(), runnable, "<internal>", -1);
     }
 
-    private void executeInterrupts(ThreadContext context, boolean blockingTiming) {
+    public void executeInterrupts(ThreadContext context, boolean blockingTiming) {
         Ruby runtime = context.runtime;
         int interrupt;
 
         boolean postponedJobInterrupt = false;
 
-        while ((interrupt = getInterrupts()) != 0) {
-            boolean timerInterrupt = (interrupt & TIMER_INTERRUPT_MASK) == TIMER_INTERRUPT_MASK;
+        while ((interrupt = ThreadContext.getInterrupts(context)) != 0) {
+//            boolean timerInterrupt = (interrupt & TIMER_INTERRUPT_MASK) == TIMER_INTERRUPT_MASK;
             boolean pendingInterrupt = (interrupt & PENDING_INTERRUPT_MASK) == PENDING_INTERRUPT_MASK;
 
 //            if (postponedJobInterrupt) {
@@ -342,17 +333,6 @@ public class RubyThread extends RubyObject implements ExecutionContext {
 
     private void pendingInterruptClear() {
         pendingInterruptQueue.clear();
-    }
-
-    private int getInterrupts() {
-        int interrupt;
-        while (true) {
-            interrupt = interruptFlag;
-            if (INTERRUPT_FLAG_UPDATER.compareAndSet(this, interrupt, interrupt & interruptMask)) {
-                break;
-            }
-        }
-        return interrupt & ~interruptMask;
     }
 
     private IRubyObject pendingInterruptDeque(ThreadContext context, int timing) {
@@ -810,25 +790,18 @@ public class RubyThread extends RubyObject implements ExecutionContext {
 
     // CHECK_INTS
     public void pollThreadEvents(ThreadContext context) {
-        if (anyInterrupted()) {
-            executeInterrupts(context, false);
-        }
+        ThreadContext.pollThreadEvents(context);
     }
 
     // RUBY_VM_CHECK_INTS_BLOCKING
     public void blockingThreadPoll(ThreadContext context) {
-        if (pendingInterruptQueue.isEmpty() && !anyInterrupted()) {
+        if (pendingInterruptQueue.isEmpty() && !ThreadContext.anyInterrupted(context)) {
             return;
         }
 
         pendingInterruptQueueChecked = false;
-        setInterrupt();
+        ThreadContext.setInterrupt(context);
         executeInterrupts(context, true);
-    }
-
-    // RUBY_VM_INTERRUPTED_ANY
-    private boolean anyInterrupted() {
-        return Thread.interrupted() || (interruptFlag & ~interruptMask) != 0;
     }
 
     /**
@@ -865,7 +838,7 @@ public class RubyThread extends RubyObject implements ExecutionContext {
 
         if (!pendingInterruptQueue.isEmpty()) {
             pendingInterruptQueueChecked = false;
-            setInterrupt();
+            ThreadContext.setInterrupt(context);
         }
 
         try {
@@ -878,7 +851,7 @@ public class RubyThread extends RubyObject implements ExecutionContext {
 
             if (!pendingInterruptQueue.isEmpty()) {
                 pendingInterruptQueueChecked = false;
-                setInterrupt();
+                ThreadContext.setInterrupt(context);
             }
 
             // check for pending interrupts that were masked
@@ -2383,7 +2356,8 @@ public class RubyThread extends RubyObject implements ExecutionContext {
 
     @SuppressWarnings("deprecation")
     public synchronized void interrupt() {
-        setInterrupt();
+        ThreadContext context = getContext();
+        if (context != null) ThreadContext.setInterrupt(context);
 
         synchronized (currentSelectorLock) {
             Selector activeSelector = currentSelector;
@@ -2411,20 +2385,6 @@ public class RubyThread extends RubyObject implements ExecutionContext {
 
         // If this thread is sleeping or stopped, wake it
         notify();
-    }
-
-    /**
-     * Set the pending interrupt flag.
-     *
-     * CRuby: RB_VM_SET_INTERRUPT/
-     */
-    public void setInterrupt() {
-        while (true) {
-            int oldFlag = interruptFlag;
-            if (INTERRUPT_FLAG_UPDATER.compareAndSet(this, oldFlag, oldFlag | PENDING_INTERRUPT_MASK)) {
-                return;
-            }
-        }
     }
 
     private volatile BlockingIO.Condition blockingIO = null;
